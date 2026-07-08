@@ -8,28 +8,42 @@
 // 各セルは256pxと粗いが、最終出力はピクセル化で潰すため問題にならない。
 
 import type { Character, Direction, DirectionView } from '../types'
-import { poseFrame } from '../api/sd'
+import { getUpscalers, poseFrame } from '../api/sd'
 import { buildTurnaroundPrompt } from './prompts'
 import { extractPalette, loadImage, pixelate } from './pixelate'
 import { generateDirectionSheetSkeleton, SHEET_DIRECTIONS } from './skeleton'
 
 const SHEET = 512
-const CELL = SHEET / 2
+
+// hires fix用アップスケーラの優先順。ドット絵と相性の良いアニメ向けを最優先。
+const UPSCALER_PREFERENCE = ['R-ESRGAN 4x+ Anime6B', 'R-ESRGAN 4x+', 'ESRGAN_4x', 'Lanczos']
+
+/** 導入済みのものから優先順にアップスケーラを選ぶ。見つからなければnull */
+async function pickUpscaler(): Promise<string | null> {
+  try {
+    const available = await getUpscalers()
+    return UPSCALER_PREFERENCE.find((u) => available.includes(u)) ?? null
+  } catch {
+    return null
+  }
+}
 
 export interface SheetGenResult {
   views: Partial<Record<Direction, DirectionView>>
   sheetRaw: string // 生成された2x2シートそのもの (プレビュー/デバッグ用)
 }
 
-/** シートを4分割し、各セルを512pxに拡大して返す (SHEET_DIRECTIONS順) */
+/** シートを4分割し、各セルを512pxにして返す (SHEET_DIRECTIONS順)。
+ * シートは512(通常)または1024(hires fix)なので、セルサイズは画像幅から求める */
 async function sliceSheet(sheetDataUrl: string): Promise<string[]> {
   const img = await loadImage(sheetDataUrl)
+  const cell = img.width / 2
   return SHEET_DIRECTIONS.map((_, i) => {
     const canvas = document.createElement('canvas')
     canvas.width = SHEET
     canvas.height = SHEET
     const ctx = canvas.getContext('2d')!
-    ctx.drawImage(img, (i % 2) * CELL, Math.floor(i / 2) * CELL, CELL, CELL, 0, 0, SHEET, SHEET)
+    ctx.drawImage(img, (i % 2) * cell, Math.floor(i / 2) * cell, cell, cell, 0, 0, SHEET, SHEET)
     return canvas.toDataURL('image/png')
   })
 }
@@ -45,6 +59,10 @@ export async function generateViewSheet(
   models: { openpose: string; ipAdapter: string },
   seed: number,
 ): Promise<SheetGenResult> {
+  // シートは2x2分割なので1セルの素材は実質シートの半分の解像度しかない。
+  // ドット解像度64まではセル256pxで足りるが、それ以上はhires fixで
+  // シートを1024pxにしてセル512pxを確保しないと仕上がりがぼやける。
+  const upscaler = character.gridSize > 64 ? await pickUpscaler() : null
   const result = await poseFrame({
     prompt: buildTurnaroundPrompt(character.prompt, modelName),
     seed,
@@ -60,6 +78,7 @@ export async function generateViewSheet(
     ipAdapterWeight: 0.5, // 高すぎると参照画像の向きに全セルが引っ張られる
     openposeModel: models.openpose,
     ipAdapterModel: models.ipAdapter,
+    hiresFix: upscaler ? { upscaler } : undefined,
   })
   if (result.images.length === 0) throw new Error('方向シートの生成に失敗しました')
 

@@ -114,6 +114,9 @@ export async function poseFrame(params: {
   ipAdapterModel: string
   // 'ControlNet is more important' にするとLoRAやIP-Adapterに負けずポーズが通る
   openposeControlMode?: string
+  // hires fix (高解像度2パス生成) で1024pxにする。方向シートの1セルあたり
+  // 素材解像度を256→512pxに上げるために使う (ドット解像度が高いキャラ向け)
+  hiresFix?: { upscaler: string }
 }): Promise<GenerateResult> {
   const r = await fetch(`${BASE}/txt2img`, {
     method: 'POST',
@@ -128,6 +131,16 @@ export async function poseFrame(params: {
       seed: params.seed,
       batch_size: 1,
       sampler_name: 'Euler a',
+      // denoise低め(0.4)で構図・同一性を保ったままディテールだけ足す
+      ...(params.hiresFix
+        ? {
+            enable_hr: true,
+            hr_scale: 2,
+            hr_upscaler: params.hiresFix.upscaler,
+            denoising_strength: 0.4,
+            hr_second_pass_steps: 15,
+          }
+        : {}),
       alwayson_scripts: {
         controlnet: {
           args: [
@@ -164,6 +177,14 @@ export async function poseFrame(params: {
 export interface CnModel {
   model_name: string
   title?: string
+}
+
+/** WebUIに導入済みのアップスケーラ名一覧を返す (hires fix用) */
+export async function getUpscalers(): Promise<string[]> {
+  const r = await fetch(`${BASE}/upscalers`)
+  if (!r.ok) return []
+  const data = await r.json()
+  return Array.isArray(data) ? data.map((u: { name: string }) => u.name) : []
 }
 
 /** ControlNet が認識しているモデル一覧 (title付き識別子) を返す */
