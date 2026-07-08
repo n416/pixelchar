@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ActionAnim, Candidate, Character, GenSettings } from './types'
+import type { ActionAnim, Candidate, Character, Direction, GenSettings } from './types'
 import { getControlNetModels, getProgress, getStatus, poseFrame, txt2img } from './api/sd'
 import { extractPalette, pixelate } from './lib/pixelate'
 import { generateSkeletonFrames, getActionDirection } from './lib/skeleton'
@@ -15,6 +15,16 @@ import { ActionPanel } from './components/ActionPanel'
 import { DirectionViews } from './components/DirectionViews'
 import { Gallery } from './components/Gallery'
 import { NameDialog } from './components/NameDialog'
+import { SpriteEditor } from './components/SpriteEditor'
+
+// スプライト編集モーダル(SpriteEditor)に渡す内容。キャラ本体/方向ビュー/アクション
+// フレームのどれを編集中かによらず、モーダル自体はこの形だけを知っていればよい。
+interface EditorTarget {
+  title: string
+  small: string
+  smallFull?: string
+  onSave: (result: { small: string; display: string }) => void
+}
 
 function uid(): string {
   // crypto.randomUUID はセキュアコンテキスト(https/localhost)限定。
@@ -36,6 +46,8 @@ export default function App() {
   const [currentModel, setCurrentModel] = useState('')
   // 保存ダイアログ用: 保存待ちの候補を一時保持
   const [savingCandidate, setSavingCandidate] = useState<Candidate | null>(null)
+  // スプライト編集モーダル用: 編集対象の種別によらず単一のstateで管理する
+  const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null)
 
   const [charBusy, setCharBusy] = useState(false)
   const [charProgress, setCharProgress] = useState(0)
@@ -115,7 +127,13 @@ export default function App() {
         for (let i = 0; i < result.images.length; i++) {
           const raw = `data:image/png;base64,${result.images[i]}`
           const px = await pixelate(raw, settings.gridSize, settings.paletteSize)
-          cands.push({ raw, pixel: px.display, small: px.small, seed: result.seeds[i] ?? -1 })
+          cands.push({
+            raw,
+            pixel: px.display,
+            small: px.small,
+            smallFull: px.smallFull,
+            seed: result.seeds[i] ?? -1,
+          })
         }
         setCandidates(cands)
       } catch (e) {
@@ -150,6 +168,7 @@ export default function App() {
         raw: savingCandidate.raw,
         pixel: savingCandidate.pixel,
         small: savingCandidate.small,
+        smallFull: savingCandidate.smallFull,
         gridSize: lastRequest.settings.gridSize,
         paletteSize: lastRequest.settings.paletteSize,
         createdAt: Date.now(),
@@ -317,6 +336,7 @@ export default function App() {
           const skeletons = generateSkeletonFrames(actionId, frameCount)
           const frames: string[] = []
           const smallFrames: string[] = []
+          const smallFullFrames: string[] = []
           for (let i = 0; i < skeletons.length; i++) {
             const raw = await correctFacing({
               prompt,
@@ -332,6 +352,7 @@ export default function App() {
             const px = await pixelate(raw, selected.gridSize, selected.paletteSize, palette)
             frames.push(px.display)
             smallFrames.push(px.small)
+            smallFullFrames.push(px.smallFull)
             done++
           }
 
@@ -342,6 +363,7 @@ export default function App() {
             actionLabel: preset.label,
             frames,
             smallFrames,
+            smallFullFrames,
             fps: 8,
             createdAt: Date.now(),
           }
@@ -400,9 +422,12 @@ export default function App() {
         const px = await pixelate(raw, character.gridSize, character.paletteSize, palette)
         const frames = anim.frames.slice()
         const smallFrames = anim.smallFrames.slice()
+        // 旧データ(smallFullFrames無し)の場合は空文字で埋めた配列を作る (空文字は復元ツール無効化と同じ扱い)
+        const smallFullFrames = anim.smallFullFrames ? anim.smallFullFrames.slice() : anim.frames.map(() => '')
         frames[frameIndex] = px.display
         smallFrames[frameIndex] = px.small
-        const updated: ActionAnim = { ...anim, frames, smallFrames }
+        smallFullFrames[frameIndex] = px.smallFull
+        const updated: ActionAnim = { ...anim, frames, smallFrames, smallFullFrames }
         await db.putAnimation(updated)
         setAnimations((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
       } catch (e) {
@@ -416,10 +441,103 @@ export default function App() {
     [characters, currentModel, correctFacing, stopPolling],
   )
 
+  // スプライト編集モーダルの保存結果を反映する。handleRerollFrame と同様に該当コマだけを
+  // 差し替えた新オブジェクトを作ってDBに保存し、state を更新する。smallFullFrames は
+  // 復元元として維持したいのでここでは触らない(スプレッドでそのまま引き継がれる)。
+  const handleUpdateFrame = useCallback(
+    async (anim: ActionAnim, frameIndex: number, images: { small: string; display: string }) => {
+      const frames = anim.frames.slice()
+      const smallFrames = anim.smallFrames.slice()
+      frames[frameIndex] = images.display
+      smallFrames[frameIndex] = images.small
+      const updated: ActionAnim = { ...anim, frames, smallFrames }
+      await db.putAnimation(updated)
+      setAnimations((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
+    },
+    [],
+  )
+
   const handleDeleteAnim = useCallback(async (id: string) => {
     await db.deleteAnimation(id)
     setAnimations((prev) => prev.filter((a) => a.id !== id))
   }, [])
+
+  // ギャラリーの✏️編集: キャラ本体のsmall/pixelをスプライト編集モーダルで更新する
+  const handleEditCharacter = useCallback(async (character: Character) => {
+    // 旧データにはsmallFullが無いが、rawからその場で再計算すれば復元ツールが使える
+    let smallFull = character.smallFull
+    if (!smallFull && character.raw) {
+      try {
+        smallFull = (await pixelate(character.raw, character.gridSize, character.paletteSize)).smallFull
+      } catch {
+        /* 計算に失敗しても編集(消去のみ)は続行できる */
+      }
+    }
+    const backfilled = smallFull
+    setEditorTarget({
+      title: `${character.name} を編集`,
+      small: character.small,
+      smallFull,
+      onSave: async (result) => {
+        // 後付け計算したsmallFullも保存してキャッシュする
+        const updated: Character = { ...character, small: result.small, pixel: result.display, smallFull: backfilled }
+        await db.putCharacter(updated)
+        setCharacters((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+        setEditorTarget(null)
+      },
+    })
+  }, [])
+
+  // 方向別ビューの✏️編集: 該当方向のsmall/pixelを更新する
+  const handleEditView = useCallback(
+    async (direction: Direction) => {
+      if (!selected) return
+      const view = selected.views?.[direction]
+      if (!view) return
+      // 旧データにはsmallFullが無いが、rawからその場で再計算すれば復元ツールが使える
+      // (生成時と同じく元キャラのパレットで減色して色を揃える)
+      let smallFull = view.smallFull
+      if (!smallFull && view.raw) {
+        try {
+          const palette = selected.paletteSize > 0 ? await extractPalette(selected.small) : undefined
+          smallFull = (await pixelate(view.raw, selected.gridSize, selected.paletteSize, palette)).smallFull
+        } catch {
+          /* 計算に失敗しても編集(消去のみ)は続行できる */
+        }
+      }
+      const backfilled = smallFull
+      setEditorTarget({
+        title: `${selected.name} — ${direction} を編集`,
+        small: view.small,
+        smallFull,
+        onSave: async (result) => {
+          // 後付け計算したsmallFullも保存してキャッシュする
+          const updatedView = { ...view, small: result.small, pixel: result.display, smallFull: backfilled }
+          const updated: Character = { ...selected, views: { ...selected.views, [direction]: updatedView } }
+          await db.putCharacter(updated)
+          setCharacters((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+          setEditorTarget(null)
+        },
+      })
+    },
+    [selected],
+  )
+
+  // アクションフレームの✏️編集: 該当コマのsmall/displayを更新する (保存処理はhandleUpdateFrameを流用)
+  const handleEditFrame = useCallback(
+    (anim: ActionAnim, frameIndex: number) => {
+      setEditorTarget({
+        title: `${anim.actionLabel} — フレーム${frameIndex + 1} を編集`,
+        small: anim.smallFrames[frameIndex],
+        smallFull: anim.smallFullFrames?.[frameIndex],
+        onSave: async (result) => {
+          await handleUpdateFrame(anim, frameIndex, result)
+          setEditorTarget(null)
+        },
+      })
+    },
+    [handleUpdateFrame],
+  )
 
   return (
     <div className="app">
@@ -447,6 +565,7 @@ export default function App() {
             selectedId={selectedId}
             onSelect={setSelectedId}
             onDelete={handleDeleteCharacter}
+            onEdit={handleEditCharacter}
           />
         </div>
         <div className="col">
@@ -459,6 +578,7 @@ export default function App() {
                 generating={viewBusy}
                 progress={viewProgress}
                 onGenerate={handleGenerateViews}
+                onEditView={handleEditView}
               />
               <ActionPanel
                 character={selected}
@@ -468,6 +588,7 @@ export default function App() {
                 onGenerate={handleGenerateActions}
                 onDeleteAnim={handleDeleteAnim}
                 onRerollFrame={handleRerollFrame}
+                onEditFrame={handleEditFrame}
               />
             </>
           ) : (
@@ -494,6 +615,16 @@ export default function App() {
           defaultValue={lastRequest.description.split(' ')[0]}
           onConfirm={confirmSave}
           onCancel={() => setSavingCandidate(null)}
+        />
+      )}
+
+      {editorTarget && (
+        <SpriteEditor
+          title={editorTarget.title}
+          small={editorTarget.small}
+          smallFull={editorTarget.smallFull}
+          onSave={editorTarget.onSave}
+          onCancel={() => setEditorTarget(null)}
         />
       )}
     </div>

@@ -8,9 +8,10 @@ interface Props {
   busy: boolean
   onDelete: (id: string) => void
   onRerollFrame: (frameIndex: number) => void
+  onEditFrame: (frameIndex: number) => void
 }
 
-export function AnimationPreview({ anim, busy, onDelete, onRerollFrame }: Props) {
+export function AnimationPreview({ anim, busy, onDelete, onRerollFrame, onEditFrame }: Props) {
   const [frame, setFrame] = useState(0)
   const [fps, setFps] = useState(anim.fps)
   const [playing, setPlaying] = useState(true)
@@ -74,6 +75,9 @@ export function AnimationPreview({ anim, busy, onDelete, onRerollFrame }: Props)
         </button>
         <button onClick={handleDownloadGif} title="アニメーションGIFをダウンロード">
           ⬇ GIF
+        </button>
+        <button onClick={() => onEditFrame(frame)} title="表示中のコマをドット単位で編集します">
+          ✏️ 編集
         </button>
       </div>
     </div>

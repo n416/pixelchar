@@ -2,7 +2,7 @@
 const BASE = '/sdapi/v1'
 
 export const NEGATIVE_PROMPT =
-  'blurry, realistic, photograph, 3d render, text, watermark, signature, deformed, extra limbs, bad anatomy, bad proportions, messy background, jpeg artifacts, low quality, noisy'
+  'blurry, realistic, photograph, 3d render, text, watermark, signature, deformed, extra limbs, bad anatomy, bad proportions, messy background, jpeg artifacts, low quality, noisy, shadow, drop shadow'
 
 export interface SdStatus {
   connected: boolean

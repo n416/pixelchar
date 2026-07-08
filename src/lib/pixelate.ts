@@ -70,6 +70,7 @@ function nearestColor(palette: RGB[], r: number, g: number, b: number): RGB {
 
 export interface PixelatedImage {
   small: string // gridSize x gridSize のPNG dataURL
+  smallFull: string // 背景・影を透過する前の完全版 (gridSize x gridSize、減色のみ適用)
   display: string // 512pxに最近傍拡大した表示用dataURL
 }
 
@@ -93,28 +94,164 @@ export async function pixelate(
   const imageData = sctx.getImageData(0, 0, gridSize, gridSize)
   const d = imageData.data
 
-  // 2. 背景マスク (左上ピクセルの色を背景色とみなす)。
-  //    パレットロック時は背景色(白)がパレットに無くキャラ色に化けるため、
-  //    減色「前」の色で背景を判定しておく必要がある。
+  // 2a. 背景マスク: フラッドフィル方式 (左上ピクセルの色を基準色とみなす)。
+  //     パレットロック時は背景色(白)がパレットに無くキャラ色に化けるため、
+  //     減色「前」の色で背景を判定しておく必要がある。
+  //     画像4辺の境界ピクセルのうち基準色±toleranceのものだけをシードにBFSで
+  //     塗り広げる。SD出力の背景は無地なので外周から連結している領域のみが
+  //     対象になり、旧来の「全体一致」判定で起きていたキャラ内部の白
+  //     (目のハイライト等)の誤透明化が解消される。
   const bgR = d[0]
   const bgG = d[1]
   const bgB = d[2]
   const tolerance = 15
-  const isBg = new Uint8Array(gridSize * gridSize)
-  for (let i = 0; i < d.length; i += 4) {
-    if (
-      Math.abs(d[i] - bgR) <= tolerance &&
-      Math.abs(d[i + 1] - bgG) <= tolerance &&
-      Math.abs(d[i + 2] - bgB) <= tolerance
-    ) {
-      isBg[i / 4] = 1
+  const numPixels = gridSize * gridSize
+  const isBg = new Uint8Array(numPixels)
+  const visited = new Uint8Array(numPixels)
+  const matchesBg = (p: number) =>
+    Math.abs(d[p * 4] - bgR) <= tolerance &&
+    Math.abs(d[p * 4 + 1] - bgG) <= tolerance &&
+    Math.abs(d[p * 4 + 2] - bgB) <= tolerance
+
+  const bgStack: number[] = []
+  const trySeedBg = (p: number) => {
+    if (!visited[p] && matchesBg(p)) {
+      visited[p] = 1
+      bgStack.push(p)
     }
+  }
+  for (let x = 0; x < gridSize; x++) {
+    trySeedBg(x) // 上辺
+    trySeedBg((gridSize - 1) * gridSize + x) // 下辺
+  }
+  for (let y = 0; y < gridSize; y++) {
+    trySeedBg(y * gridSize) // 左辺
+    trySeedBg(y * gridSize + gridSize - 1) // 右辺
+  }
+  while (bgStack.length > 0) {
+    const p = bgStack.pop()!
+    isBg[p] = 1
+    const x = p % gridSize
+    const y = (p / gridSize) | 0
+    if (x > 0) trySeedBg(p - 1)
+    if (x < gridSize - 1) trySeedBg(p + 1)
+    if (y > 0) trySeedBg(p - gridSize)
+    if (y < gridSize - 1) trySeedBg(p + gridSize)
+  }
+
+  // 2a'. 閉じた背景ポケットの除去。
+  //      脚の間や腕の下など、影やキャラに囲まれて外周と繋がらない背景色の領域は
+  //      フラッドフィルでは拾えない。背景色に一致するのに isBg でないピクセルの
+  //      連結成分を求め、一定サイズ以上のものだけ背景として透明化する。
+  //      小さな成分(目のハイライト等の白)は意図的に保持する。
+  const pocketMinArea = Math.max(4, Math.round(numPixels / 500)) // 64x64で約8px
+  const pocketVisited = new Uint8Array(numPixels)
+  for (let p0 = 0; p0 < numPixels; p0++) {
+    if (isBg[p0] || pocketVisited[p0] || !matchesBg(p0)) continue
+    const pocket: number[] = []
+    const stack = [p0]
+    pocketVisited[p0] = 1
+    while (stack.length > 0) {
+      const p = stack.pop()!
+      pocket.push(p)
+      const x = p % gridSize
+      const y = (p / gridSize) | 0
+      const tryAdd = (r: number) => {
+        if (!isBg[r] && !pocketVisited[r] && matchesBg(r)) {
+          pocketVisited[r] = 1
+          stack.push(r)
+        }
+      }
+      if (x > 0) tryAdd(p - 1)
+      if (x < gridSize - 1) tryAdd(p + 1)
+      if (y > 0) tryAdd(p - gridSize)
+      if (y < gridSize - 1) tryAdd(p + gridSize)
+    }
+    if (pocket.length >= pocketMinArea) {
+      for (const p of pocket) isBg[p] = 1
+    }
+  }
+
+  // 2b. 接地影の自動削除。
+  //     isBg でない不透明ピクセルの連結成分(4近傍)を求め、最大の成分をキャラ本体
+  //     として保持する。それ以外の成分は「接地している(全体の下端から30%の範囲に
+  //     上端がある)」かつ「平たい(幅が高さの2倍以上)」の両方を満たす場合のみ
+  //     影とみなして透明化する。杖の先端のようなキャラから離れた小さな部品は
+  //     どちらか片方の条件しか満たさない(接地していない、または平たくない)ため
+  //     誤って消えることはない。
+  const labels = new Int32Array(numPixels).fill(-1)
+  interface Component {
+    indices: number[]
+    minX: number
+    maxX: number
+    minY: number
+    maxY: number
+  }
+  const components: Component[] = []
+  let overallMinY = Infinity
+  let overallMaxY = -Infinity
+
+  for (let p = 0; p < numPixels; p++) {
+    if (isBg[p] || labels[p] !== -1) continue
+    const compIndex = components.length
+    const indices: number[] = []
+    let minX = Infinity
+    let maxX = -Infinity
+    let minY = Infinity
+    let maxY = -Infinity
+    const compStack = [p]
+    labels[p] = compIndex
+    while (compStack.length > 0) {
+      const q = compStack.pop()!
+      indices.push(q)
+      const x = q % gridSize
+      const y = (q / gridSize) | 0
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
+      const tryAddToComp = (r: number) => {
+        if (!isBg[r] && labels[r] === -1) {
+          labels[r] = compIndex
+          compStack.push(r)
+        }
+      }
+      if (x > 0) tryAddToComp(q - 1)
+      if (x < gridSize - 1) tryAddToComp(q + 1)
+      if (y > 0) tryAddToComp(q - gridSize)
+      if (y < gridSize - 1) tryAddToComp(q + gridSize)
+    }
+    if (minY < overallMinY) overallMinY = minY
+    if (maxY > overallMaxY) overallMaxY = maxY
+    components.push({ indices, minX, maxX, minY, maxY })
+  }
+
+  if (components.length > 1) {
+    // 最大の成分(ピクセル数最大)をキャラ本体とする
+    let largest = 0
+    for (let i = 1; i < components.length; i++) {
+      if (components[i].indices.length > components[largest].indices.length) largest = i
+    }
+    const overallHeight = overallMaxY - overallMinY + 1
+    const groundThresholdY = overallMaxY - overallHeight * 0.3
+    components.forEach((comp, i) => {
+      if (i === largest) return
+      const width = comp.maxX - comp.minX + 1
+      const height = comp.maxY - comp.minY + 1
+      const isGrounded = comp.minY >= groundThresholdY
+      const isFlat = width >= height * 2
+      if (isGrounded && isFlat) {
+        for (const idx of comp.indices) isBg[idx] = 1
+      }
+    })
   }
 
   // 3. 減色。fixedPalette 指定時はそのパレットへ強制マッピング（パレットロック）。
   //    低解像度スプライトの同一性の大半は配色なので、元キャラのパレットを
   //    方向ビューやアクションフレームに強制すると「別人感」が大きく減る。
   //    未指定時は従来どおり medianCut で減色 (paletteSize=0 はスキップ)。
+  //    復元編集(SpriteEditor)用に smallFull を後段で作るため、isBg のピクセルも
+  //    スキップせず全ピクセルを減色しておく(alpha0にするのは次のステップ)。
   const useFixed = fixedPalette !== undefined && fixedPalette.length > 0
   if (useFixed || paletteSize > 0) {
     let palette: RGB[]
@@ -126,13 +263,21 @@ export async function pixelate(
       palette = medianCut(pixels, paletteSize)
     }
     for (let i = 0; i < d.length; i += 4) {
-      if (isBg[i / 4]) continue // 背景は透過されるので減色不要
       const [r, g, b] = nearestColor(palette, d[i], d[i + 1], d[i + 2])
       d[i] = r
       d[i + 1] = g
       d[i + 2] = b
     }
   }
+
+  // 3b. 完全版(smallFull)を確定させる。背景・影の透過を一切行わない状態を
+  //     ここで保存しておくことで、後からドット単位の「復元」編集ができる。
+  const fullCanvas = document.createElement('canvas')
+  fullCanvas.width = gridSize
+  fullCanvas.height = gridSize
+  const fctx = fullCanvas.getContext('2d')!
+  fctx.putImageData(imageData, 0, 0)
+  const smallFull = fullCanvas.toDataURL('image/png')
 
   // 4. 背景透過
   for (let i = 0; i < d.length; i += 4) {
@@ -150,6 +295,7 @@ export async function pixelate(
 
   return {
     small: smallCanvas.toDataURL('image/png'),
+    smallFull,
     display: displayCanvas.toDataURL('image/png'),
   }
 }

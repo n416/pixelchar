@@ -70,7 +70,7 @@ export async function generateViewSheet(
   const views: Partial<Record<Direction, DirectionView>> = {}
   for (let i = 0; i < SHEET_DIRECTIONS.length; i++) {
     const px = await pixelate(cells[i], character.gridSize, character.paletteSize, palette)
-    views[SHEET_DIRECTIONS[i]] = { raw: cells[i], pixel: px.display, small: px.small }
+    views[SHEET_DIRECTIONS[i]] = { raw: cells[i], pixel: px.display, small: px.small, smallFull: px.smallFull }
   }
   return { views, sheetRaw }
 }

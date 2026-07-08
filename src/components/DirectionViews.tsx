@@ -18,9 +18,10 @@ interface Props {
   generating: boolean // このパネルのジョブ実行中
   progress: number // 0..1
   onGenerate: (reroll: boolean) => void
+  onEditView: (direction: Direction) => void
 }
 
-export function DirectionViews({ character, busy, generating, progress, onGenerate }: Props) {
+export function DirectionViews({ character, busy, generating, progress, onGenerate, onEditView }: Props) {
   const views = character.views ?? {}
   const hasViews = SHEET_DIRECTIONS.some((d) => views[d])
 
@@ -45,7 +46,12 @@ export function DirectionViews({ character, busy, generating, progress, onGenera
                 <span className="view-card-dir">{dir}</span>
               </div>
               {view ? (
-                <img src={view.pixel} alt={LABELS[dir]} className="sprite view-sprite" />
+                <>
+                  <img src={view.pixel} alt={LABELS[dir]} className="sprite view-sprite" />
+                  <button className="view-card-btn" onClick={() => onEditView(dir)} title="このビューを編集">
+                    ✏️ 編集
+                  </button>
+                </>
               ) : (
                 <div className="view-empty">
                   <div className="view-empty-icon">?</div>

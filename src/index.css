@@ -800,3 +800,45 @@ button.primary:active:not(:disabled) {
 .thumb-wrap:hover .thumb-reroll:disabled {
   opacity: 0.4;
 }
+
+/* スプライト編集モーダル (SpriteEditor) */
+.editor-dialog {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: min(90vw, 600px);
+}
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-bottom: 12px;
+  width: 100%;
+}
+.editor-tool-btn {
+  font-size: 13px;
+  padding: 8px 14px;
+  border-radius: 10px;
+}
+.editor-tool-btn-active {
+  background: rgba(168, 85, 247, 0.2);
+  border-color: var(--accent);
+  color: #e9d5ff;
+}
+.editor-hint {
+  margin: 0 0 12px;
+  text-align: center;
+}
+.editor-canvas {
+  width: min(90vw, 512px);
+  height: min(90vw, 512px);
+  image-rendering: pixelated;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: crosshair;
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0% 25%, transparent 0% 50%) 0 0 / 16px 16px;
+  background-color: #1a1a28;
+  touch-action: none;
+}

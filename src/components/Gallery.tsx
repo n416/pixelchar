@@ -11,9 +11,10 @@ interface Props {
   selectedId: string | null
   onSelect: (id: string) => void
   onDelete: (id: string) => void
+  onEdit: (character: Character) => void
 }
 
-export function Gallery({ characters, selectedId, onSelect, onDelete }: Props) {
+export function Gallery({ characters, selectedId, onSelect, onDelete, onEdit }: Props) {
   // 削除確認用の状態
   const [deleteTarget, setDeleteTarget] = useState<Character | null>(null)
 
@@ -46,6 +47,16 @@ export function Gallery({ characters, selectedId, onSelect, onDelete }: Props) {
                 }}
               >
                 ⬇
+              </button>
+              <button
+                className="icon-btn"
+                title="編集"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onEdit(c)
+                }}
+              >
+                ✏️
               </button>
               <button
                 className="icon-btn"

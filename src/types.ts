@@ -11,6 +11,7 @@ export interface Candidate {
   raw: string // SDが出力した512pxのdataURL
   pixel: string // ピクセル化後の表示用dataURL (512pxにNN拡大済み)
   small: string // ネイティブ解像度のdataURL (gridSize x gridSize)
+  smallFull: string // 背景・影を透過する前の完全版 (スプライト編集の復元用)
   seed: number
 }
 
@@ -33,6 +34,7 @@ export interface DirectionView {
   raw: string // SD出力の512px dataURL
   pixel: string // ピクセル化後の表示用dataURL
   small: string // ネイティブ解像度
+  smallFull?: string // 透過前の完全版 (スプライト編集の復元用、後方互換のためオプショナル)
 }
 
 export interface Character {
@@ -43,6 +45,7 @@ export interface Character {
   raw: string
   pixel: string
   small: string
+  smallFull?: string // 透過前の完全版 (スプライト編集の復元用、後方互換のためオプショナル)
   gridSize: number
   paletteSize: number
   createdAt: number
@@ -56,6 +59,7 @@ export interface ActionAnim {
   actionLabel: string
   frames: string[] // 表示用dataURL (NN拡大済み)
   smallFrames: string[] // ネイティブ解像度
+  smallFullFrames?: string[] // 各フレームの透過前完全版 (スプライト編集の復元用、後方互換のためオプショナル)
   fps: number
   createdAt: number
 }
