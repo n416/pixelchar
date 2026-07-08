@@ -13,6 +13,33 @@ interface Props {
 
 type Mode = 'sheet' | 'sequence' | null
 
+// mec (3Dメカエディタ) の起動URL。mecは静的ファイルなので http-server 等で配信しておく
+// (例: npx http-server <mecディレクトリ> -p 8321)。localStorage の mecUrl で上書き可能。
+const MEC_URL = localStorage.getItem('mecUrl') ?? 'http://localhost:8321/index.html'
+
+// mecからpostMessageで届くスプライトシート
+interface MecSheetMessage {
+  type: 'mec-sprite-sheet'
+  dataUrl: string
+  cols: number
+  rows: number
+  name: string
+}
+
+function isMecSheetMessage(data: unknown): data is MecSheetMessage {
+  if (typeof data !== 'object' || data === null) return false
+  const d = data as Record<string, unknown>
+  return (
+    d.type === 'mec-sprite-sheet' &&
+    typeof d.dataUrl === 'string' &&
+    d.dataUrl.startsWith('data:image/png') &&
+    typeof d.cols === 'number' &&
+    d.cols >= 1 &&
+    typeof d.rows === 'number' &&
+    d.rows >= 1
+  )
+}
+
 export function ImportPanel({ onImport, onError }: Props) {
   const [mode, setMode] = useState<Mode>(null)
   const [sheetDataUrl, setSheetDataUrl] = useState('')
@@ -74,6 +101,31 @@ export function ImportPanel({ onImport, onError }: Props) {
       cancelled = true
     }
   }, [mode, sheetDataUrl, sequenceUrls, cols, rows])
+
+  // mecタブからのスプライトシート受信。届いたら既存のシート取り込みフローに流し込み、
+  // ユーザーは解像度/色数を確認して「取り込む」を押すだけにする
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(e.origin)) return
+      if (!isMecSheetMessage(e.data)) return
+      setMode('sheet')
+      setSheetDataUrl(e.data.dataUrl)
+      setSequenceUrls([])
+      setCols(Math.round(e.data.cols))
+      setRows(Math.round(e.data.rows))
+      setAutoDetected(false) // 「ファイル名から検出」ヒントはファイル経由の時だけ出す
+      setName(e.data.name || 'mec')
+      window.focus()
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [])
+
+  const handleOpenMec = useCallback(() => {
+    const url = `${MEC_URL}?handoff=${encodeURIComponent(window.location.origin)}`
+    const win = window.open(url, 'mec-editor')
+    if (!win) onError('mecを開けませんでした。ポップアップがブロックされていないか確認してください。')
+  }, [onError])
 
   const handleFiles = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -141,6 +193,12 @@ export function ImportPanel({ onImport, onError }: Props) {
       <p className="hint">
         SD不要でPNGを直接取り込みます。単一のスプライトシートなら行(mecの方向)ごとに別々のアニメーションとして、
         複数PNG選択なら連番コマとして1本のアニメーションで取り込みます。
+      </p>
+      <button className="primary" onClick={handleOpenMec}>
+        🤖 mecで自動生成（3D）
+      </button>
+      <p className="hint">
+        3Dエディタmecを開き、機体のAI生成→自動ポーズ→「pixelcharへ送る」で、シートがこのパネルに直接届きます。
       </p>
       <label className="field">
         <span>PNGファイル（単一=シート／複数選択=連番コマ）</span>

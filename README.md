@@ -41,6 +41,19 @@ npm run dev
 ブラウザで http://localhost:5174 を開きます。
 ヘッダー右上が「● SD接続中」になっていれば準備完了です。
 
+## mec連携（SD不要の3Dルート）
+
+「画像から取り込み」パネルの「🤖 mecで自動生成（3D）」から、3Dエディタmecで
+機体のパラメトリック生成→自動ポーズ（歩き/待機/攻撃）→4方向スプライトシートを
+ワンクリックでこのアプリに送り返せます。事前にmecを配信しておいてください:
+
+```bat
+npx http-server C:\Users\nakam\Desktop\n416\microtools\mec -p 8321 -c-1
+```
+
+別のURLで配信する場合は DevTools で `localStorage.setItem('mecUrl', '<URL>')`。
+詳細は mec 側の INTEGRATION_PLAN.md を参照。
+
 WebUI の画面 (http://127.0.0.1:7860) で Stable Diffusion checkpoint に
 `Public-Prompts-Pixel-Model.ckpt` を選択してください（初回のみ）。
 

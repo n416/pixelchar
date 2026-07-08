@@ -12,6 +12,18 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev", "--", "--port", "5199"],
       "port": 5199
+    },
+    {
+      "name": "mec-poc",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["-y", "http-server", "C:/Users/nakam/Desktop/n416/microtools/mec", "-p", "8321", "-c-1"],
+      "port": 8321
+    },
+    {
+      "name": "mec-audit",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["-y", "http-server", "C:/Users/nakam/Desktop/n416/microtools/mec", "-p", "8331", "-c-1"],
+      "port": 8331
     }
   ]
 }
