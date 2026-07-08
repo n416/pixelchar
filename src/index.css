@@ -853,6 +853,27 @@ button.primary:active:not(:disabled) {
   flex: 1;
 }
 
+/* 画像取り込みパネル (ImportPanel) */
+.import-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  gap: 6px;
+  margin: 12px 0;
+}
+.import-thumb {
+  width: 100%;
+  aspect-ratio: 1;
+  image-rendering: pixelated;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background:
+    repeating-conic-gradient(rgba(255, 255, 255, 0.05) 0% 25%, transparent 0% 50%) 0 0 / 12px 12px;
+  background-color: #1a1a28;
+}
+.import-error {
+  color: var(--error);
+}
+
 /* コマ単位の左右反転ボタン (リロールボタンの隣に並べる) */
 .thumb-flip {
   position: absolute;

@@ -6,10 +6,13 @@ import { generateSkeletonFrames, getActionDirection } from './lib/skeleton'
 import { ACTION_PRESETS, buildActionPrompt, buildCharacterPrompt } from './lib/prompts'
 import { generateViewSheet, pickViewForAction } from './lib/views'
 import { detectFacing } from './lib/facing'
+import { uid } from './lib/id'
+import type { ImportResult } from './lib/importImages'
 import * as db from './lib/db'
 import { StatusBadge } from './components/StatusBadge'
 import { ModelSelector } from './components/ModelSelector'
 import { CharacterCreator } from './components/CharacterCreator'
+import { ImportPanel } from './components/ImportPanel'
 import { CandidateGrid } from './components/CandidateGrid'
 import { ActionPanel } from './components/ActionPanel'
 import { DirectionViews } from './components/DirectionViews'
@@ -24,17 +27,6 @@ interface EditorTarget {
   small: string
   smallFull?: string
   onSave: (result: { small: string; display: string }) => void
-}
-
-function uid(): string {
-  // crypto.randomUUID はセキュアコンテキスト(https/localhost)限定。
-  // LAN IP経由のhttpアクセスでは存在しないため、getRandomValues で代替する。
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  const b = crypto.getRandomValues(new Uint8Array(16))
-  b[6] = (b[6] & 0x0f) | 0x40 // version 4
-  b[8] = (b[8] & 0x3f) | 0x80 // variant
-  const hex = [...b].map((x) => x.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 export default function App() {
@@ -180,6 +172,20 @@ export default function App() {
     },
     [savingCandidate, lastRequest],
   )
+
+  // 画像インポート(ImportPanel)の取り込み確定処理: pixelate/パレットロック済みの下書きを
+  // 受け取り、id/createdAtを払い出してDBへ保存する。保存後は該当キャラを選択状態にすれば、
+  // アニメーション一覧は selectedId の useEffect が db.getAnimations 経由で読み込む。
+  const handleImportImages = useCallback(async (result: ImportResult) => {
+    const char: Character = { id: uid(), createdAt: Date.now(), ...result.character }
+    await db.putCharacter(char)
+    for (const draft of result.animations) {
+      const anim: ActionAnim = { id: uid(), characterId: char.id, createdAt: Date.now(), ...draft }
+      await db.putAnimation(anim)
+    }
+    setCharacters((prev) => [char, ...prev])
+    setSelectedId(char.id)
+  }, [])
 
   const handleDeleteCharacter = useCallback(
     async (id: string) => {
@@ -611,6 +617,7 @@ export default function App() {
       <main className="main">
         <div className="col">
           <CharacterCreator busy={charBusy} progress={charProgress} onGenerate={handleGenerateCharacter} />
+          <ImportPanel onImport={handleImportImages} onError={setError} />
           <Gallery
             characters={characters}
             selectedId={selectedId}
