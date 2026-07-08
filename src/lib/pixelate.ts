@@ -338,6 +338,20 @@ export async function makeSpriteSheet(smallFrames: string[]): Promise<string> {
   return canvas.toDataURL('image/png')
 }
 
+/** 画像dataURLを水平反転して返す (サイズ・形式は維持)。反転コマの手動修正に使う */
+export async function mirrorDataUrl(dataUrl: string): Promise<string> {
+  const img = await loadImage(dataUrl)
+  const canvas = document.createElement('canvas')
+  canvas.width = img.width
+  canvas.height = img.height
+  const ctx = canvas.getContext('2d')!
+  ctx.imageSmoothingEnabled = false
+  ctx.translate(img.width, 0)
+  ctx.scale(-1, 1)
+  ctx.drawImage(img, 0, 0)
+  return canvas.toDataURL('image/png')
+}
+
 export function downloadDataUrl(dataUrl: string, filename: string) {
   const a = document.createElement('a')
   a.href = dataUrl

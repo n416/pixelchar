@@ -12,6 +12,7 @@ interface Props {
   onDeleteAnim: (id: string) => void
   onRerollFrame: (anim: ActionAnim, frameIndex: number) => void
   onEditFrame: (anim: ActionAnim, frameIndex: number) => void
+  onFlipFrame: (anim: ActionAnim, frameIndex: number) => void
 }
 
 export function ActionPanel({
@@ -23,6 +24,7 @@ export function ActionPanel({
   onDeleteAnim,
   onRerollFrame,
   onEditFrame,
+  onFlipFrame,
 }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set(['walk']))
   const [frames, setFrames] = useState(8)
@@ -98,6 +100,7 @@ export function ActionPanel({
             onDelete={onDeleteAnim}
             onRerollFrame={(i) => onRerollFrame(anim, i)}
             onEditFrame={(i) => onEditFrame(anim, i)}
+            onFlipFrame={(i) => onFlipFrame(anim, i)}
           />
         ))}
       </div>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ActionAnim, Candidate, Character, Direction, GenSettings } from './types'
 import { getControlNetModels, getProgress, getStatus, poseFrame, txt2img } from './api/sd'
-import { extractPalette, pixelate } from './lib/pixelate'
+import { extractPalette, mirrorDataUrl, pixelate } from './lib/pixelate'
 import { generateSkeletonFrames, getActionDirection } from './lib/skeleton'
 import { ACTION_PRESETS, buildActionPrompt, buildCharacterPrompt } from './lib/prompts'
 import { generateViewSheet, pickViewForAction } from './lib/views'
@@ -233,6 +233,11 @@ export default function App() {
       seed: number
       skeletonDataUrl: string
       characterDataUrl: string
+      // trueなら参照画像をinit imageにしたimg2imgで生成する。
+      // latentが参照の向きから出発するため左右反転がほぼ出なくなる
+      // (顔なしキャラでは反転の自動検出が効かないので、この予防が実質的な主対策)。
+      // denoise 0.75 はポーズ追従と向き固定の均衡点 (実験 2026-07)
+      useInitImage: boolean
       models: { openpose: string; ipAdapter: string }
       onProgress: (p: number) => void
     }): Promise<string> => {
@@ -249,6 +254,7 @@ export default function App() {
         ipAdapterWeight: 0.65,
         openposeModel: args.models.openpose,
         ipAdapterModel: args.models.ipAdapter,
+        initImage: args.useInitImage ? { dataUrl: args.characterDataUrl, denoise: 0.75 } : undefined,
       })
       stopPolling()
       if (result.images.length === 0) throw new Error('フレームが返ってきませんでした')
@@ -274,11 +280,13 @@ export default function App() {
       models: { openpose: string; ipAdapter: string }
       onProgress: (p: number) => void
     }): Promise<string> => {
+      // 方向ビューがあるときは参照をinit imageにも使い(img2img)、向きを予防的に固定する
       let raw = await generateFrame({
         prompt: args.prompt,
         seed: args.baseSeed,
         skeletonDataUrl: args.skeletonDataUrl,
         characterDataUrl: args.characterDataUrl,
+        useInitImage: args.usesDirectionRef,
         models: args.models,
         onProgress: args.onProgress,
       })
@@ -292,6 +300,7 @@ export default function App() {
           seed: args.nextSeed(attempt),
           skeletonDataUrl: args.skeletonDataUrl,
           characterDataUrl: args.characterDataUrl,
+          useInitImage: true,
           models: args.models,
           onProgress: args.onProgress,
         })
@@ -457,6 +466,26 @@ export default function App() {
     [],
   )
 
+  // コマ単位の左右反転: 反転コマとして生成されてしまった画像を、人間が見て気付いた
+  // 際に1クリックで直すためのもの。SD呼び出しは無く即時に処理できる。
+  // smallFullFrames(復元元)も揃えて反転しないと、復元編集時に向きがズレてしまう。
+  const handleFlipFrame = useCallback(
+    async (anim: ActionAnim, frameIndex: number) => {
+      const frames = anim.frames.slice()
+      const smallFrames = anim.smallFrames.slice()
+      frames[frameIndex] = await mirrorDataUrl(frames[frameIndex])
+      smallFrames[frameIndex] = await mirrorDataUrl(smallFrames[frameIndex])
+      const smallFullFrames = anim.smallFullFrames ? anim.smallFullFrames.slice() : undefined
+      if (smallFullFrames?.[frameIndex]) {
+        smallFullFrames[frameIndex] = await mirrorDataUrl(smallFullFrames[frameIndex])
+      }
+      const updated: ActionAnim = { ...anim, frames, smallFrames, ...(smallFullFrames ? { smallFullFrames } : {}) }
+      await db.putAnimation(updated)
+      setAnimations((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
+    },
+    [],
+  )
+
   const handleDeleteAnim = useCallback(async (id: string) => {
     await db.deleteAnimation(id)
     setAnimations((prev) => prev.filter((a) => a.id !== id))
@@ -523,6 +552,28 @@ export default function App() {
     [selected],
   )
 
+  // 方向別ビューの左右反転: 反転生成されてしまったビューを1クリックで直す。
+  // raw はアクション生成時のIP-Adapter参照に使われるため、見た目(pixel/small)だけでなく
+  // raw も反転しておかないと後段のアクション生成が逆向きの参照画像を使ってしまう。
+  const handleFlipView = useCallback(
+    async (direction: Direction) => {
+      if (!selected) return
+      const view = selected.views?.[direction]
+      if (!view) return
+      const flippedView = {
+        ...view,
+        raw: await mirrorDataUrl(view.raw),
+        pixel: await mirrorDataUrl(view.pixel),
+        small: await mirrorDataUrl(view.small),
+        ...(view.smallFull ? { smallFull: await mirrorDataUrl(view.smallFull) } : {}),
+      }
+      const updated: Character = { ...selected, views: { ...selected.views, [direction]: flippedView } }
+      await db.putCharacter(updated)
+      setCharacters((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
+    },
+    [selected],
+  )
+
   // アクションフレームの✏️編集: 該当コマのsmall/displayを更新する (保存処理はhandleUpdateFrameを流用)
   const handleEditFrame = useCallback(
     (anim: ActionAnim, frameIndex: number) => {
@@ -579,6 +630,7 @@ export default function App() {
                 progress={viewProgress}
                 onGenerate={handleGenerateViews}
                 onEditView={handleEditView}
+                onFlipView={handleFlipView}
               />
               <ActionPanel
                 character={selected}
@@ -589,6 +641,7 @@ export default function App() {
                 onDeleteAnim={handleDeleteAnim}
                 onRerollFrame={handleRerollFrame}
                 onEditFrame={handleEditFrame}
+                onFlipFrame={handleFlipFrame}
               />
             </>
           ) : (

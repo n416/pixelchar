@@ -9,9 +9,10 @@ interface Props {
   onDelete: (id: string) => void
   onRerollFrame: (frameIndex: number) => void
   onEditFrame: (frameIndex: number) => void
+  onFlipFrame: (frameIndex: number) => void
 }
 
-export function AnimationPreview({ anim, busy, onDelete, onRerollFrame, onEditFrame }: Props) {
+export function AnimationPreview({ anim, busy, onDelete, onRerollFrame, onEditFrame, onFlipFrame }: Props) {
   const [frame, setFrame] = useState(0)
   const [fps, setFps] = useState(anim.fps)
   const [playing, setPlaying] = useState(true)
@@ -60,6 +61,15 @@ export function AnimationPreview({ anim, busy, onDelete, onRerollFrame, onEditFr
               onClick={() => onRerollFrame(i)}
             >
               🔄
+            </button>
+            {/* コマ単位の左右反転: 反転して生成されたコマを1クリックで直す */}
+            <button
+              className="thumb-flip"
+              disabled={busy}
+              title="左右反転します（反転して生成されたコマを直す用）"
+              onClick={() => onFlipFrame(i)}
+            >
+              ⇄
             </button>
           </div>
         ))}

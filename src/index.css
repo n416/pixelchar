@@ -842,3 +842,42 @@ button.primary:active:not(:disabled) {
   background-color: #1a1a28;
   touch-action: none;
 }
+
+/* 方向ビューカードの編集/反転ボタン並び */
+.view-card-btn-row {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+}
+.view-card-btn-row .view-card-btn {
+  flex: 1;
+}
+
+/* コマ単位の左右反転ボタン (リロールボタンの隣に並べる) */
+.thumb-flip {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 3px;
+  border: none;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.55);
+  color: var(--text-dim);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s;
+}
+.thumb-wrap:hover .thumb-flip {
+  opacity: 1;
+}
+.thumb-flip:hover:not(:disabled) {
+  color: var(--accent-hover);
+}
+.thumb-flip:disabled {
+  cursor: not-allowed;
+}
+.thumb-wrap:hover .thumb-flip:disabled {
+  opacity: 0.4;
+}

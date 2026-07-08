@@ -117,8 +117,14 @@ export async function poseFrame(params: {
   // hires fix (高解像度2パス生成) で1024pxにする。方向シートの1セルあたり
   // 素材解像度を256→512pxに上げるために使う (ドット解像度が高いキャラ向け)
   hiresFix?: { upscaler: string }
+  // 指定するとtxt2imgではなくimg2imgで生成する。init imageから出発することで
+  // キャラの向きがlatentレベルで固定され、左右反転コマがほぼ出なくなる
+  // (実験 2026-07: txt2imgは4コマ中2反転、img2img denoise0.75は反転ゼロ)。
+  // denoiseはポーズ追従とのトレードオフ: 0.6だとポーズが立ち絵に引っ張られ、0.75が均衡点
+  initImage?: { dataUrl: string; denoise: number }
 }): Promise<GenerateResult> {
-  const r = await fetch(`${BASE}/txt2img`, {
+  const endpoint = params.initImage ? 'img2img' : 'txt2img'
+  const r = await fetch(`${BASE}/${endpoint}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -131,6 +137,12 @@ export async function poseFrame(params: {
       seed: params.seed,
       batch_size: 1,
       sampler_name: 'Euler a',
+      ...(params.initImage
+        ? {
+            init_images: [stripDataUrl(params.initImage.dataUrl)],
+            denoising_strength: params.initImage.denoise,
+          }
+        : {}),
       // denoise低め(0.4)で構図・同一性を保ったままディテールだけ足す
       ...(params.hiresFix
         ? {
