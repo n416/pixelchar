@@ -10,9 +10,10 @@ interface Props {
   progress: { current: number; total: number; jobProgress: number } | null
   onGenerate: (actionIds: string[], frames: number) => void
   onDeleteAnim: (id: string) => void
+  onRerollFrame: (anim: ActionAnim, frameIndex: number) => void
 }
 
-export function ActionPanel({ character, animations, busy, progress, onGenerate, onDeleteAnim }: Props) {
+export function ActionPanel({ character, animations, busy, progress, onGenerate, onDeleteAnim, onRerollFrame }: Props) {
   const [selected, setSelected] = useState<Set<string>>(new Set(['walk']))
   const [frames, setFrames] = useState(8)
 
@@ -40,6 +41,12 @@ export function ActionPanel({ character, animations, busy, progress, onGenerate,
           </button>
         ))}
       </div>
+      {!character.views?.right && (
+        <p className="hint">
+          ⚠ 方向別ビューが未生成です。参照画像の向きが曖昧だと、コマごとに左右が反転することがあります。
+          先に「方向別ビュー」を生成するのがおすすめです。
+        </p>
+      )}
       <div className="field-row">
         <label className="field">
           <span>フレーム数</span>
@@ -74,7 +81,13 @@ export function ActionPanel({ character, animations, busy, progress, onGenerate,
       )}
       <div className="anim-grid">
         {animations.map((anim) => (
-          <AnimationPreview key={anim.id} anim={anim} onDelete={onDeleteAnim} />
+          <AnimationPreview
+            key={anim.id}
+            anim={anim}
+            busy={busy}
+            onDelete={onDeleteAnim}
+            onRerollFrame={(i) => onRerollFrame(anim, i)}
+          />
         ))}
       </div>
       {animations.length === 0 && !busy && (

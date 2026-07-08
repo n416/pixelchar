@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react'
 import type { ActionAnim } from '../types'
 import { downloadDataUrl, makeSpriteSheet } from '../lib/pixelate'
+import { downloadGif } from '../lib/gif'
 
 interface Props {
   anim: ActionAnim
+  busy: boolean
   onDelete: (id: string) => void
+  onRerollFrame: (frameIndex: number) => void
 }
 
-export function AnimationPreview({ anim, onDelete }: Props) {
+export function AnimationPreview({ anim, busy, onDelete, onRerollFrame }: Props) {
   const [frame, setFrame] = useState(0)
   const [fps, setFps] = useState(anim.fps)
   const [playing, setPlaying] = useState(true)
@@ -23,6 +26,10 @@ export function AnimationPreview({ anim, onDelete }: Props) {
     downloadDataUrl(sheet, `${anim.actionId}_spritesheet.png`)
   }
 
+  const handleDownloadGif = async () => {
+    await downloadGif(anim.smallFrames, fps, `${anim.actionId}.gif`)
+  }
+
   return (
     <div className="anim-card">
       <div className="anim-header">
@@ -34,16 +41,26 @@ export function AnimationPreview({ anim, onDelete }: Props) {
       <img src={anim.frames[frame]} alt={anim.actionLabel} className="sprite anim-sprite" />
       <div className="anim-frames">
         {anim.frames.map((f, i) => (
-          <img
-            key={i}
-            src={f}
-            alt={`frame ${i + 1}`}
-            className={`thumb ${i === frame ? 'thumb-active' : ''}`}
-            onClick={() => {
-              setPlaying(false)
-              setFrame(i)
-            }}
-          />
+          <div key={i} className="thumb-wrap">
+            <img
+              src={f}
+              alt={`frame ${i + 1}`}
+              className={`thumb ${i === frame ? 'thumb-active' : ''}`}
+              onClick={() => {
+                setPlaying(false)
+                setFrame(i)
+              }}
+            />
+            {/* コマ単位リロール: 向きがおかしいコマなどを個別に引き直す */}
+            <button
+              className="thumb-reroll"
+              disabled={busy}
+              title="このコマだけ再生成します（向きがおかしい時などに）"
+              onClick={() => onRerollFrame(i)}
+            >
+              🔄
+            </button>
+          </div>
         ))}
       </div>
       <div className="anim-controls">
@@ -54,6 +71,9 @@ export function AnimationPreview({ anim, onDelete }: Props) {
         </label>
         <button onClick={downloadSheet} title="スプライトシートをダウンロード">
           ⬇ シート
+        </button>
+        <button onClick={handleDownloadGif} title="アニメーションGIFをダウンロード">
+          ⬇ GIF
         </button>
       </div>
     </div>

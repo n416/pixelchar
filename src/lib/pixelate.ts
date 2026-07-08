@@ -1,5 +1,5 @@
 // SD出力(512px)をドット絵化するユーティリティ。
-// 縮小 → メディアンカット減色 → 背景透過 → 最近傍拡大 の4段階。
+// 縮小 → 背景マスク → 減色(メディアンカット or 固定パレット) → 背景透過 → 最近傍拡大。
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -10,7 +10,7 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
   })
 }
 
-type RGB = [number, number, number]
+export type RGB = [number, number, number]
 
 /** メディアンカット法で代表色 paletteSize 色を求める */
 function medianCut(pixels: RGB[], paletteSize: number): RGB[] {
@@ -77,6 +77,7 @@ export async function pixelate(
   srcDataUrl: string,
   gridSize: number,
   paletteSize: number,
+  fixedPalette?: RGB[],
 ): Promise<PixelatedImage> {
   const img = await loadImage(srcDataUrl)
 
@@ -89,41 +90,57 @@ export async function pixelate(
   sctx.imageSmoothingEnabled = false
   sctx.drawImage(img, 0, 0, gridSize, gridSize)
 
-  // 2. 減色 (paletteSize=0 はスキップ)
-  if (paletteSize > 0) {
-    const imageData = sctx.getImageData(0, 0, gridSize, gridSize)
-    const d = imageData.data
-    const pixels: RGB[] = []
-    for (let i = 0; i < d.length; i += 4) pixels.push([d[i], d[i + 1], d[i + 2]])
-    const palette = medianCut(pixels, paletteSize)
+  const imageData = sctx.getImageData(0, 0, gridSize, gridSize)
+  const d = imageData.data
+
+  // 2. 背景マスク (左上ピクセルの色を背景色とみなす)。
+  //    パレットロック時は背景色(白)がパレットに無くキャラ色に化けるため、
+  //    減色「前」の色で背景を判定しておく必要がある。
+  const bgR = d[0]
+  const bgG = d[1]
+  const bgB = d[2]
+  const tolerance = 15
+  const isBg = new Uint8Array(gridSize * gridSize)
+  for (let i = 0; i < d.length; i += 4) {
+    if (
+      Math.abs(d[i] - bgR) <= tolerance &&
+      Math.abs(d[i + 1] - bgG) <= tolerance &&
+      Math.abs(d[i + 2] - bgB) <= tolerance
+    ) {
+      isBg[i / 4] = 1
+    }
+  }
+
+  // 3. 減色。fixedPalette 指定時はそのパレットへ強制マッピング（パレットロック）。
+  //    低解像度スプライトの同一性の大半は配色なので、元キャラのパレットを
+  //    方向ビューやアクションフレームに強制すると「別人感」が大きく減る。
+  //    未指定時は従来どおり medianCut で減色 (paletteSize=0 はスキップ)。
+  const useFixed = fixedPalette !== undefined && fixedPalette.length > 0
+  if (useFixed || paletteSize > 0) {
+    let palette: RGB[]
+    if (useFixed) {
+      palette = fixedPalette
+    } else {
+      const pixels: RGB[] = []
+      for (let i = 0; i < d.length; i += 4) pixels.push([d[i], d[i + 1], d[i + 2]])
+      palette = medianCut(pixels, paletteSize)
+    }
     for (let i = 0; i < d.length; i += 4) {
+      if (isBg[i / 4]) continue // 背景は透過されるので減色不要
       const [r, g, b] = nearestColor(palette, d[i], d[i + 1], d[i + 2])
       d[i] = r
       d[i + 1] = g
       d[i + 2] = b
     }
-    sctx.putImageData(imageData, 0, 0)
   }
 
-  // 3. 背景透過 (左上ピクセルの色を背景色とみなす)
-  const finalImageData = sctx.getImageData(0, 0, gridSize, gridSize)
-  const fd = finalImageData.data
-  const bgR = fd[0]
-  const bgG = fd[1]
-  const bgB = fd[2]
-  const tolerance = 15
-  for (let i = 0; i < fd.length; i += 4) {
-    if (
-      Math.abs(fd[i] - bgR) <= tolerance &&
-      Math.abs(fd[i + 1] - bgG) <= tolerance &&
-      Math.abs(fd[i + 2] - bgB) <= tolerance
-    ) {
-      fd[i + 3] = 0
-    }
+  // 4. 背景透過
+  for (let i = 0; i < d.length; i += 4) {
+    if (isBg[i / 4]) d[i + 3] = 0
   }
-  sctx.putImageData(finalImageData, 0, 0)
+  sctx.putImageData(imageData, 0, 0)
 
-  // 4. 最近傍で表示用に拡大
+  // 5. 最近傍で表示用に拡大
   const displayCanvas = document.createElement('canvas')
   displayCanvas.width = 512
   displayCanvas.height = 512
@@ -135,6 +152,30 @@ export async function pixelate(
     small: smallCanvas.toDataURL('image/png'),
     display: displayCanvas.toDataURL('image/png'),
   }
+}
+
+/**
+ * ピクセル化済み画像(small)から不透明ピクセルの使用色を抽出する。
+ * pixelate の fixedPalette に渡すことで、別の画像を同じ配色に固定できる。
+ */
+export async function extractPalette(smallDataUrl: string): Promise<RGB[]> {
+  const img = await loadImage(smallDataUrl)
+  const canvas = document.createElement('canvas')
+  canvas.width = img.width
+  canvas.height = img.height
+  const ctx = canvas.getContext('2d')!
+  ctx.drawImage(img, 0, 0)
+  const d = ctx.getImageData(0, 0, img.width, img.height).data
+  const seen = new Set<number>()
+  const palette: RGB[] = []
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 128) continue // 透明=背景は除外
+    const key = (d[i] << 16) | (d[i + 1] << 8) | d[i + 2]
+    if (seen.has(key)) continue
+    seen.add(key)
+    palette.push([d[i], d[i + 1], d[i + 2]])
+  }
+  return palette
 }
 
 /** フレームを横に並べたスプライトシートPNGを作る (ネイティブ解像度) */

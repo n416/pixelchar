@@ -112,6 +112,8 @@ export async function poseFrame(params: {
   ipAdapterWeight: number
   openposeModel: string
   ipAdapterModel: string
+  // 'ControlNet is more important' にするとLoRAやIP-Adapterに負けずポーズが通る
+  openposeControlMode?: string
 }): Promise<GenerateResult> {
   const r = await fetch(`${BASE}/txt2img`, {
     method: 'POST',
@@ -136,7 +138,7 @@ export async function poseFrame(params: {
               model: params.openposeModel,
               weight: params.openposeWeight,
               resize_mode: 'Just Resize',
-              control_mode: 'Balanced',
+              control_mode: params.openposeControlMode ?? 'Balanced',
               pixel_perfect: true,
             },
             {
@@ -155,56 +157,6 @@ export async function poseFrame(params: {
     }),
   })
   if (!r.ok) throw new Error(`poseFrame failed: ${r.status} ${await r.text()}`)
-  const data: A1111Response = await r.json()
-  return { images: data.images, seeds: parseSeeds(data.info, data.images.length) }
-}
-
-/**
- * IP-Adapter単体で方向別参照画像を生成する。
- * 元キャラの見た目をIP-Adapterで注入しつつ、プロンプトで向きだけ変える。
- * OpenPoseは使わない（ポーズ指定不要、立ち姿のまま向きを変えたいだけ）。
- */
-export async function directionView(params: {
-  prompt: string
-  seed: number
-  steps: number
-  cfgScale: number
-  characterDataUrl: string // 元キャラ画像をIP-Adapterの参照に使う
-  ipAdapterWeight: number
-  ipAdapterModel: string
-}): Promise<GenerateResult> {
-  const r = await fetch(`${BASE}/txt2img`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prompt: params.prompt,
-      negative_prompt: NEGATIVE_PROMPT,
-      steps: params.steps,
-      cfg_scale: params.cfgScale,
-      width: 512,
-      height: 512,
-      seed: params.seed,
-      batch_size: 1,
-      sampler_name: 'Euler a',
-      alwayson_scripts: {
-        controlnet: {
-          args: [
-            {
-              enabled: true,
-              image: stripDataUrl(params.characterDataUrl),
-              module: IP_ADAPTER_MODULE,
-              model: params.ipAdapterModel,
-              weight: params.ipAdapterWeight,
-              resize_mode: 'Crop and Resize',
-              control_mode: 'Balanced',
-              pixel_perfect: true,
-            },
-          ],
-        },
-      },
-    }),
-  })
-  if (!r.ok) throw new Error(`directionView failed: ${r.status} ${await r.text()}`)
   const data: A1111Response = await r.json()
   return { images: data.images, seeds: parseSeeds(data.info, data.images.length) }
 }

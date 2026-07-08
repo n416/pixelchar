@@ -52,13 +52,18 @@ export function CharacterCreator({ busy, progress, onGenerate }: Props) {
       <div className="field-row">
         <label className="field">
           <span>ドット解像度</span>
-          <select value={gridSize} onChange={(e) => setGridSize(Number(e.target.value))}>
-            <option value={32}>32×32</option>
-            <option value={48}>48×48</option>
-            <option value={64}>64×64</option>
-            <option value={96}>96×96</option>
-            <option value={128}>128×128</option>
-          </select>
+          <input
+            type="number"
+            min={16}
+            max={512}
+            step={1}
+            value={gridSize}
+            onChange={(e) => {
+              const v = Number(e.target.value)
+              if (v >= 16 && v <= 512) setGridSize(v)
+            }}
+            className="grid-size-input"
+          />
         </label>
         <label className="field">
           <span>色数</span>

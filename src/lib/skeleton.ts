@@ -13,6 +13,8 @@ const CANVAS = 512
 // 0:nose 1:neck 2:Rsho 3:Relb 4:Rwri 5:Lsho 6:Lelb 7:Lwri
 // 8:Rhip 9:Rknee 10:Rank 11:Lhip 12:Lknee 13:Lank 14:Reye 15:Leye 16:Rear 17:Lear
 type Pt = [number, number] // 正規化なしのピクセル座標 (512基準)
+// undefined = そのキーポイントが見えない (背面ビューの顔など)。OpenPoseの欠損表現に対応。
+type Pose = (Pt | undefined)[]
 
 // OpenPose標準の関節色 (index順)
 const KP_COLORS = [
@@ -212,15 +214,7 @@ const POSES: Record<string, PoseFn> = {
   },
 }
 
-function drawSkeleton(pose: Pt[]): string {
-  const canvas = document.createElement('canvas')
-  canvas.width = CANVAS
-  canvas.height = CANVAS
-  const ctx = canvas.getContext('2d')!
-  // OpenPoseは黒背景
-  ctx.fillStyle = '#000000'
-  ctx.fillRect(0, 0, CANVAS, CANVAS)
-
+function drawPose(ctx: CanvasRenderingContext2D, pose: Pose) {
   // ボーン (半透明の太線)
   ctx.globalAlpha = 0.7
   ctx.lineWidth = 8
@@ -245,6 +239,17 @@ function drawSkeleton(pose: Pt[]): string {
     ctx.arc(p[0], p[1], 5, 0, Math.PI * 2)
     ctx.fill()
   }
+}
+
+function drawSkeleton(pose: Pose): string {
+  const canvas = document.createElement('canvas')
+  canvas.width = CANVAS
+  canvas.height = CANVAS
+  const ctx = canvas.getContext('2d')!
+  // OpenPoseは黒背景
+  ctx.fillStyle = '#000000'
+  ctx.fillRect(0, 0, CANVAS, CANVAS)
+  drawPose(ctx, pose)
   return canvas.toDataURL('image/png')
 }
 
@@ -312,4 +317,94 @@ export async function generateMirroredSkeletonFrames(actionId: string, frameCoun
 export function generateSingleSkeleton(actionId: string, t: number): string {
   const fn = POSES[actionId] ?? POSES.idle
   return drawSkeleton(fn(t))
+}
+
+// ---- 方向別ビュー用の骨格シート ----
+// 4方向の直立ポーズを2x2グリッドの1枚に描き、ControlNetに
+// 「各セルに同一キャラを1体ずつ」という構図を強制させる。
+// SD1.5が非ネイティブ構図で起こすキャラ融合・複製はこれで抑えられる。
+
+/** シートのセル順 (左上→右上→左下→右下) */
+export const SHEET_DIRECTIONS: Direction[] = ['front', 'right', 'back', 'left']
+
+// 正面向きの直立ポーズ。OpenPoseの慣例では、視聴者に向いた人物の
+// 右半身(R系キーポイント)は画像の左側に写る。
+function frontPose(): Pose {
+  const cx = 256
+  return [
+    [cx, 118], // 0 nose
+    [cx, 150], // 1 neck
+    [cx - 30, 157], // 2 Rsho (画像左)
+    [cx - 36, 207], // 3 Relb
+    [cx - 38, 257], // 4 Rwri
+    [cx + 30, 157], // 5 Lsho
+    [cx + 36, 207], // 6 Lelb
+    [cx + 38, 257], // 7 Lwri
+    [cx - 17, 252], // 8 Rhip
+    [cx - 18, 322], // 9 Rknee
+    [cx - 18, 392], // 10 Rank
+    [cx + 17, 252], // 11 Lhip
+    [cx + 18, 322], // 12 Lknee
+    [cx + 18, 392], // 13 Lank
+    [cx - 8, 110], // 14 Reye
+    [cx + 8, 110], // 15 Leye
+    [cx - 16, 116], // 16 Rear
+    [cx + 16, 116], // 17 Lear
+  ]
+}
+
+function mirrorPose(pose: Pose): Pose {
+  return pose.map((p) => (p ? ([512 - p[0], p[1]] as Pt) : undefined))
+}
+
+// 背面向き: 右半身が画像の右側に写り、鼻・目は見えない(耳のみ残す)。
+// 顔キーポイントの欠損が、ControlNetに前後どちら向きかを伝える最重要シグナル。
+function backPose(): Pose {
+  const pose = mirrorPose(frontPose())
+  pose[0] = undefined // nose
+  pose[14] = undefined // Reye
+  pose[15] = undefined // Leye
+  return pose
+}
+
+const DIRECTION_POSES: Partial<Record<Direction, () => Pose>> = {
+  front: frontPose,
+  right: basePose,
+  back: backPose,
+  left: () => mirrorPose(basePose()),
+}
+
+/** 4方向の直立骨格を2x2グリッドに描いた1枚のOpenPose control画像 (512x512) */
+export function generateDirectionSheetSkeleton(): string {
+  const cell = CANVAS / 2
+  // セルに対する人物の占有率。小さい骨格はControlNetに無視されやすいので大きめに取る
+  const fill = 0.86
+  const canvas = document.createElement('canvas')
+  canvas.width = CANVAS
+  canvas.height = CANVAS
+  const ctx = canvas.getContext('2d')!
+  ctx.fillStyle = '#000000'
+  ctx.fillRect(0, 0, CANVAS, CANVAS)
+  SHEET_DIRECTIONS.forEach((dir, i) => {
+    const poseFn = DIRECTION_POSES[dir]
+    if (!poseFn) return
+    const pose = poseFn()
+    const pts = pose.filter((p): p is Pt => !!p)
+    const xs = pts.map((p) => p[0])
+    const ys = pts.map((p) => p[1])
+    // 骨格には頭頂・足先が無い(鼻/足首まで)ので、その分の余白を足してからセルに収める
+    const top = Math.min(...ys) - 30
+    const bottom = Math.max(...ys) + 14
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2
+    const s = (cell * fill) / (bottom - top)
+    ctx.save()
+    ctx.translate(
+      (i % 2) * cell + cell / 2 - cx * s,
+      Math.floor(i / 2) * cell + (cell - (bottom - top) * s) / 2 - top * s,
+    )
+    ctx.scale(s, s)
+    drawPose(ctx, pose)
+    ctx.restore()
+  })
+  return canvas.toDataURL('image/png')
 }

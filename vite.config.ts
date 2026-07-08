@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react'
 export default defineConfig({
   plugins: [react()],
   server: {
+    host: true, // IPv4/IPv6 両方で待ち受ける (::1 のみだと 127.0.0.1 アクセスが拒否される)
     port: 5174,
     strictPort: true,
     proxy: {

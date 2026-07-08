@@ -2,7 +2,7 @@
 // ドット絵は PixelArtRedmond LoRA (trigger: PixArFK) + アプリ側ピクセル化処理で作る。
 // Public-Prompts-Pixel-Model 使用時のみ従来トリガー "pixelsprite" を使う。
 
-import type { Direction } from '../types'
+
 
 const PIXEL_LORA = '<lora:PixelArtRedmond15V-PixelArt-PIXARFK:1>'
 const QUALITY_TAGS = 'masterpiece, best quality, clean lines'
@@ -43,31 +43,11 @@ export function buildActionPrompt(description: string, action: ActionPreset, mod
   return `${styleHead(modelName)}, ${description.trim()}, ${action.motion}, side view, full body, solid white background, ${QUALITY_TAGS}`
 }
 
-// 方向別の参照画像を生成するためのビュー指示語
-const DIRECTION_PROMPTS: Record<Direction, string> = {
-  'front': 'facing viewer, front view',
-  'front-right': 'facing slightly right, three-quarter view',
-  'right': 'facing right, right side profile, side view',
-  'back-right': 'facing away slightly right, back three-quarter view',
-  'back': 'facing away, back view',
-  'back-left': 'facing away slightly left, back three-quarter view',
-  'left': 'facing left, left side profile, side view',
-  'front-left': 'facing slightly left, three-quarter view',
-}
-
-// UI表示用の日本語ラベル
-export const DIRECTION_LABELS: Record<Direction, string> = {
-  'front': '正面',
-  'front-right': '右斜め前',
-  'right': '右側面',
-  'back-right': '右斜め後',
-  'back': '背面',
-  'back-left': '左斜め後',
-  'left': '左側面',
-  'front-left': '左斜め前',
-}
-
-/** 方向指定付きのキャラクター生成プロンプトを構築する */
-export function buildDirectionPrompt(description: string, direction: Direction, modelName: string): string {
-  return `${styleHead(modelName)}, ${description.trim()}, full body, standing pose, ${DIRECTION_PROMPTS[direction]}, centered, solid white background, ${QUALITY_TAGS}`
+/**
+ * 4方向シート(2x2キャラターンアラウンド)生成用プロンプト。
+ * 「同一キャラの複数ビューを1枚に描く」ことをタグで明示し、
+ * OpenPose骨格シートと合わせてキャラシート構図に誘導する。
+ */
+export function buildTurnaroundPrompt(description: string, modelName: string): string {
+  return `${styleHead(modelName)}, ${description.trim()}, character turnaround sheet, multiple views of the same character, from front, from side, from behind, full body, standing pose, solid white background, ${QUALITY_TAGS}`
 }

@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ActionAnim, Candidate, Character, Direction, GenSettings } from './types'
+import type { ActionAnim, Candidate, Character, GenSettings } from './types'
 import { getControlNetModels, getProgress, getStatus, poseFrame, txt2img } from './api/sd'
-import { pixelate } from './lib/pixelate'
-import { generateSkeletonFrames } from './lib/skeleton'
-import { getActionDirection } from './lib/skeleton'
+import { extractPalette, pixelate } from './lib/pixelate'
+import { generateSkeletonFrames, getActionDirection } from './lib/skeleton'
 import { ACTION_PRESETS, buildActionPrompt, buildCharacterPrompt } from './lib/prompts'
-import { generateDirectionViews, pickViewForAction } from './lib/views'
-import type { ViewGenProgress } from './lib/views'
+import { generateViewSheet, pickViewForAction } from './lib/views'
+import { detectFacing } from './lib/facing'
 import * as db from './lib/db'
 import { StatusBadge } from './components/StatusBadge'
 import { ModelSelector } from './components/ModelSelector'
 import { CharacterCreator } from './components/CharacterCreator'
 import { CandidateGrid } from './components/CandidateGrid'
 import { ActionPanel } from './components/ActionPanel'
-import { Gallery } from './components/Gallery'
 import { DirectionViews } from './components/DirectionViews'
+import { Gallery } from './components/Gallery'
 import { NameDialog } from './components/NameDialog'
 
-function uid() {
-  return crypto.randomUUID()
+function uid(): string {
+  // crypto.randomUUID はセキュアコンテキスト(https/localhost)限定。
+  // LAN IP経由のhttpアクセスでは存在しないため、getRandomValues で代替する。
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const b = crypto.getRandomValues(new Uint8Array(16))
+  b[6] = (b[6] & 0x0f) | 0x40 // version 4
+  b[8] = (b[8] & 0x3f) | 0x80 // variant
+  const hex = [...b].map((x) => x.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 export default function App() {
@@ -37,11 +43,9 @@ export default function App() {
   const [animProgress, setAnimProgress] = useState<{ current: number; total: number; jobProgress: number } | null>(
     null,
   )
-  const [error, setError] = useState<string | null>(null)
-
-  // 方向別ビュー生成の状態
   const [viewBusy, setViewBusy] = useState(false)
-  const [viewProgress, setViewProgress] = useState<ViewGenProgress | null>(null)
+  const [viewProgress, setViewProgress] = useState(0)
+  const [error, setError] = useState<string | null>(null)
 
   // ControlNet の正式モデル名(ハッシュ付き)を起動時に解決してキャッシュ
   const cnModels = useRef<{ openpose: string; ipAdapter: string } | null>(null)
@@ -55,7 +59,12 @@ export default function App() {
     getControlNetModels()
       .then((list) => {
         const openpose = list.find((m) => m.includes('openpose')) ?? ''
-        const ipAdapter = list.find((m) => m.includes('ip-adapter_sd15') || m.includes('ip-adapter-plus')) ?? ''
+        // plus版はパッチ単位の特徴を注入するため細部の保持力が高い。あれば優先する。
+        // (命名は "ip-adapter-plus_sd15" と "ip-adapter_sd15_plus" の2系統が流通している)
+        const ipAdapter =
+          list.find((m) => m.includes('plus') && m.includes('sd15') && !m.includes('face')) ??
+          list.find((m) => m.includes('ip-adapter_sd15') || m.includes('ip-adapter-plus')) ??
+          ''
         cnModels.current = { openpose, ipAdapter }
       })
       .catch(() => {
@@ -164,68 +173,113 @@ export default function App() {
 
   const selected = characters.find((c) => c.id === selectedId) ?? null
 
-  // 方向別ビューの生成ハンドラー (複数方向をまとめて生成)
+  // 4方向ビューをキャラシート方式(2x2グリッドを1回のSD生成)でまとめて生成する。
+  // reroll=true なら別バリエーションを引くためシードをランダムにする。
   const handleGenerateViews = useCallback(
-    async (directions: Direction[]) => {
+    async (reroll: boolean) => {
       if (!selected) return
       const models = cnModels.current
-      if (!models?.ipAdapter) {
-        setError('ControlNet の IP-Adapter モデルが見つかりません。WebUI に拡張とモデルが導入されているか確認してください。')
+      if (!models || !models.openpose || !models.ipAdapter) {
+        setError(
+          'ControlNet の OpenPose / IP-Adapter モデルが見つかりません。WebUI に拡張とモデルが導入されているか確認してください。',
+        )
         return
       }
       setError(null)
       setViewBusy(true)
+      setViewProgress(0)
+      startPolling(setViewProgress)
       try {
-        const views = await generateDirectionViews(
-          selected,
-          directions,
-          currentModel,
-          models.ipAdapter,
-          setViewProgress,
-        )
+        const { views } = await generateViewSheet(selected, currentModel, models, reroll ? -1 : selected.seed)
         const updated: Character = { ...selected, views }
         await db.putCharacter(updated)
         setCharacters((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       } finally {
+        stopPolling()
         setViewBusy(false)
-        setViewProgress(null)
+        setViewProgress(0)
       }
     },
-    [selected, currentModel],
+    [selected, currentModel, startPolling, stopPolling],
   )
 
-  // 単一方向のビュー生成/再生成
-  const handleGenerateSingleView = useCallback(
-    async (direction: Direction) => {
-      if (!selected) return
-      const models = cnModels.current
-      if (!models?.ipAdapter) {
-        setError('ControlNet の IP-Adapter モデルが見つかりません。')
-        return
-      }
-      setError(null)
-      setViewBusy(true)
-      try {
-        const views = await generateDirectionViews(
-          selected,
-          [direction],
-          currentModel,
-          models.ipAdapter,
-          setViewProgress,
-        )
-        const updated: Character = { ...selected, views }
-        await db.putCharacter(updated)
-        setCharacters((prev) => prev.map((c) => (c.id === updated.id ? updated : c)))
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
-      } finally {
-        setViewBusy(false)
-        setViewProgress(null)
-      }
+  // 1コマ分を ControlNet OpenPose + IP-Adapter で生成する共通処理。
+  // 一括生成(handleGenerateActions)とコマ単位リロール(handleRerollFrame)の両方で使う。
+  // 進捗はポーリングで onProgress に流す。停止(stopPolling)は呼び出し側の finally に任せる。
+  const generateFrame = useCallback(
+    async (args: {
+      prompt: string
+      seed: number
+      skeletonDataUrl: string
+      characterDataUrl: string
+      models: { openpose: string; ipAdapter: string }
+      onProgress: (p: number) => void
+    }): Promise<string> => {
+      args.onProgress(0)
+      startPolling(args.onProgress)
+      const result = await poseFrame({
+        prompt: args.prompt,
+        seed: args.seed,
+        steps: 25,
+        cfgScale: 7,
+        skeletonDataUrl: args.skeletonDataUrl,
+        characterDataUrl: args.characterDataUrl,
+        openposeWeight: 1.0,
+        ipAdapterWeight: 0.65,
+        openposeModel: args.models.openpose,
+        ipAdapterModel: args.models.ipAdapter,
+      })
+      stopPolling()
+      if (result.images.length === 0) throw new Error('フレームが返ってきませんでした')
+      return `data:image/png;base64,${result.images[0]}`
     },
-    [selected, currentModel],
+    [startPolling, stopPolling],
+  )
+
+  // generateFrame の結果をOpenPose逆解析で検証し、左右反転コマを検出したら
+  // 別シードで引き直す共通処理。現行アクションは全て右向き想定なので、
+  // 参照画像が方向ビュー由来(usesDirectionRef)のときだけ判定・リトライを行う
+  // (元キャラの1枚絵参照では向きの基準が無いため対象外)。
+  // 'unknown'(顔検出不能)はリトライしない(誤検出で正常コマを壊すのを防ぐため)。
+  // 最大2回のリトライで直らなければそのまま採用し、手動の🔄リロールに委ねる。
+  const correctFacing = useCallback(
+    async (args: {
+      prompt: string
+      baseSeed: number
+      nextSeed: (attempt: number) => number
+      skeletonDataUrl: string
+      characterDataUrl: string
+      usesDirectionRef: boolean
+      models: { openpose: string; ipAdapter: string }
+      onProgress: (p: number) => void
+    }): Promise<string> => {
+      let raw = await generateFrame({
+        prompt: args.prompt,
+        seed: args.baseSeed,
+        skeletonDataUrl: args.skeletonDataUrl,
+        characterDataUrl: args.characterDataUrl,
+        models: args.models,
+        onProgress: args.onProgress,
+      })
+      if (!args.usesDirectionRef) return raw
+
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const facing = await detectFacing(raw)
+        if (facing !== 'left') break
+        raw = await generateFrame({
+          prompt: args.prompt,
+          seed: args.nextSeed(attempt),
+          skeletonDataUrl: args.skeletonDataUrl,
+          characterDataUrl: args.characterDataUrl,
+          models: args.models,
+          onProgress: args.onProgress,
+        })
+      }
+      return raw
+    },
+    [generateFrame],
   )
 
   // ポーズ駆動: アクション毎に骨格を生成し、各コマを ControlNet OpenPose + IP-Adapter で描く。
@@ -250,33 +304,32 @@ export default function App() {
       }, 0)
       let done = 0
       try {
+        // 元キャラのパレットを全フレームに強制し、コマ間の色ブレを抑える
+        const palette = selected.paletteSize > 0 ? await extractPalette(selected.small) : undefined
         for (const actionId of actionIds) {
           const preset = ACTION_PRESETS.find((a) => a.id === actionId)
           if (!preset) continue
+          // 方向別ビューがあれば、アクションの向きに合った参照画像を使う
+          const refImage = pickViewForAction(selected, getActionDirection(actionId))
+          // 方向ビュー由来の参照画像のときだけ向き判定・リトライの対象にする
+          const usesDirectionRef = refImage !== selected.raw
+          const prompt = buildActionPrompt(selected.prompt, preset, currentModel)
           const skeletons = generateSkeletonFrames(actionId, frameCount)
           const frames: string[] = []
           const smallFrames: string[] = []
           for (let i = 0; i < skeletons.length; i++) {
-            setAnimProgress({ current: done, total, jobProgress: 0 })
-            startPolling((p) => setAnimProgress({ current: done, total, jobProgress: p }))
-            const result = await poseFrame({
-              prompt: buildActionPrompt(selected.prompt, preset, currentModel),
-              // 同じシードで下地を揃え、同一性をさらに補強
-              seed: selected.seed,
-              steps: 25,
-              cfgScale: 7,
+            const raw = await correctFacing({
+              prompt,
+              // 同じシードで下地を揃え、同一性をさらに補強。リトライ時のみシードをずらす
+              baseSeed: selected.seed,
+              nextSeed: (attempt) => selected.seed + 7919 * attempt,
               skeletonDataUrl: skeletons[i],
-              // 方向別ビューが設定されていれば、アクションの向きに合った参照を自動選択
-              characterDataUrl: pickViewForAction(selected, getActionDirection(actionId)),
-              openposeWeight: 1.0,
-              ipAdapterWeight: 0.65,
-              openposeModel: models.openpose,
-              ipAdapterModel: models.ipAdapter,
+              characterDataUrl: refImage,
+              usesDirectionRef,
+              models,
+              onProgress: (p) => setAnimProgress({ current: done, total, jobProgress: p }),
             })
-            stopPolling()
-            if (result.images.length === 0) throw new Error('フレームが返ってきませんでした')
-            const raw = `data:image/png;base64,${result.images[0]}`
-            const px = await pixelate(raw, selected.gridSize, selected.paletteSize)
+            const px = await pixelate(raw, selected.gridSize, selected.paletteSize, palette)
             frames.push(px.display)
             smallFrames.push(px.small)
             done++
@@ -306,7 +359,61 @@ export default function App() {
         setAnimProgress(null)
       }
     },
-    [selected, currentModel, startPolling, stopPolling],
+    [selected, currentModel, correctFacing, stopPolling],
+  )
+
+  // コマ単位のリロール: 人間が見て気になったコマ(左右反転など)だけを
+  // ランダムシードで引き直す。自動の反転検出(correctFacing)も併用するが、
+  // 判定不能('unknown')なコマは棄権するため、最終的な受け皿としてこの手動
+  // リロールも残す (実機検証 2026-07 の結果による)。
+  const handleRerollFrame = useCallback(
+    async (anim: ActionAnim, frameIndex: number) => {
+      const character = characters.find((c) => c.id === anim.characterId)
+      if (!character) return
+      const preset = ACTION_PRESETS.find((a) => a.id === anim.actionId)
+      if (!preset) return
+      const models = cnModels.current
+      if (!models || !models.openpose || !models.ipAdapter) {
+        setError(
+          'ControlNet の OpenPose / IP-Adapter モデルが見つかりません。WebUI に拡張とモデルが導入されているか確認してください。',
+        )
+        return
+      }
+      setError(null)
+      setAnimBusy(true)
+      try {
+        // 生成時と同じ骨格列を再構築し、対象コマの骨格だけを使う
+        const skeletons = generateSkeletonFrames(anim.actionId, anim.frames.length)
+        const refImage = pickViewForAction(character, getActionDirection(anim.actionId))
+        const raw = await correctFacing({
+          prompt: buildActionPrompt(character.prompt, preset, currentModel),
+          baseSeed: -1, // ランダムシードでリロールごとに違う結果を引く
+          nextSeed: () => -1, // リトライ時も同様にランダムシードで単純に再抽選する
+          skeletonDataUrl: skeletons[frameIndex],
+          characterDataUrl: refImage,
+          usesDirectionRef: refImage !== character.raw,
+          models,
+          onProgress: (p) => setAnimProgress({ current: 0, total: 1, jobProgress: p }),
+        })
+        // 一括生成時と同様に元キャラのパレットを強制し、他コマとの色ブレを防ぐ
+        const palette = character.paletteSize > 0 ? await extractPalette(character.small) : undefined
+        const px = await pixelate(raw, character.gridSize, character.paletteSize, palette)
+        const frames = anim.frames.slice()
+        const smallFrames = anim.smallFrames.slice()
+        frames[frameIndex] = px.display
+        smallFrames[frameIndex] = px.small
+        const updated: ActionAnim = { ...anim, frames, smallFrames }
+        await db.putAnimation(updated)
+        setAnimations((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        stopPolling()
+        setAnimBusy(false)
+        setAnimProgress(null)
+      }
+    },
+    [characters, currentModel, correctFacing, stopPolling],
   )
 
   const handleDeleteAnim = useCallback(async (id: string) => {
@@ -343,15 +450,15 @@ export default function App() {
           />
         </div>
         <div className="col">
-          <CandidateGrid candidates={candidates} onSave={handleSaveCandidate} />
+          <CandidateGrid candidates={candidates} gridSize={lastRequest?.settings.gridSize ?? 64} onSave={handleSaveCandidate} />
           {selected ? (
             <>
               <DirectionViews
                 character={selected}
-                busy={viewBusy}
+                busy={busy}
+                generating={viewBusy}
                 progress={viewProgress}
-                onGenerateViews={handleGenerateViews}
-                onGenerateSingleView={handleGenerateSingleView}
+                onGenerate={handleGenerateViews}
               />
               <ActionPanel
                 character={selected}
@@ -360,6 +467,7 @@ export default function App() {
                 progress={animProgress}
                 onGenerate={handleGenerateActions}
                 onDeleteAnim={handleDeleteAnim}
+                onRerollFrame={handleRerollFrame}
               />
             </>
           ) : (

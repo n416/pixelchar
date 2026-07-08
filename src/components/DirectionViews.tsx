@@ -1,142 +1,73 @@
-// 方向別ビュー管理パネル。
-// キャラクター選択後に表示し、各方向の参照画像を生成・確認・再生成できるUI。
+// 方向別ビューパネル。
+// 4方向(正面/右/背面/左)を1回のSD生成(2x2キャラシート)でまとめて作る。
+// 1回の生成で済むため速く、同一画像内生成なのでキャラの同一性が保たれる。
 
-import { useState } from 'react'
-import type { Character, Direction, DirectionView } from '../types'
-import { CORE_DIRECTIONS } from '../types'
-import { DIRECTION_LABELS } from '../lib/prompts'
-import type { ViewGenProgress } from '../lib/views'
+import type { Character, Direction } from '../types'
+import { SHEET_DIRECTIONS } from '../lib/skeleton'
+
+const LABELS: Partial<Record<Direction, string>> = {
+  front: '正面',
+  right: '右側面',
+  back: '背面',
+  left: '左側面',
+}
 
 interface Props {
   character: Character
-  busy: boolean
-  progress: ViewGenProgress | null
-  onGenerateViews: (directions: Direction[]) => void
-  onGenerateSingleView: (direction: Direction) => void
+  busy: boolean // アプリ全体のビジー (他ジョブ中はボタン無効化)
+  generating: boolean // このパネルのジョブ実行中
+  progress: number // 0..1
+  onGenerate: (reroll: boolean) => void
 }
 
-// 3方向を表示する順序と配置
-const VIEW_LAYOUT: { direction: Direction; label: string }[] = CORE_DIRECTIONS.map((d) => ({
-  direction: d,
-  label: DIRECTION_LABELS[d],
-}))
-
-function ViewCard({
-  direction,
-  label,
-  view,
-  busy,
-  isGenerating,
-  onGenerate,
-}: {
-  direction: Direction
-  label: string
-  view: DirectionView | undefined
-  busy: boolean
-  isGenerating: boolean
-  onGenerate: () => void
-}) {
-  return (
-    <div className={`view-card ${isGenerating ? 'view-card-generating' : ''}`}>
-      <div className="view-card-header">
-        <span className="view-card-label">{label}</span>
-        <span className="view-card-dir">{direction}</span>
-      </div>
-      {view ? (
-        <>
-          <img src={view.pixel} alt={label} className="sprite view-sprite" />
-          <button
-            className="view-card-btn"
-            onClick={onGenerate}
-            disabled={busy}
-            title="この方向の参照画像を再生成する"
-          >
-            🔄 再生成
-          </button>
-        </>
-      ) : (
-        <div className="view-empty">
-          <div className="view-empty-icon">?</div>
-          <button
-            className="view-card-btn view-card-btn-gen"
-            onClick={onGenerate}
-            disabled={busy}
-          >
-            ✨ 生成
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-export function DirectionViews({ character, busy, progress, onGenerateViews, onGenerateSingleView }: Props) {
-  const [expanded, setExpanded] = useState(true)
+export function DirectionViews({ character, busy, generating, progress, onGenerate }: Props) {
   const views = character.views ?? {}
-
-  // 未生成の方向を抽出
-  const missingDirs = CORE_DIRECTIONS.filter((d) => !views[d])
-  const hasAllCore = missingDirs.length === 0
-  const hasAnyView = Object.keys(views).length > 0
+  const hasViews = SHEET_DIRECTIONS.some((d) => views[d])
 
   return (
     <div className="panel direction-panel">
-      <h2
-        className="direction-panel-title"
-        onClick={() => setExpanded((p) => !p)}
-      >
-        方向別ビュー
-        {hasAllCore && <span className="view-status-ok">✓ 準備完了</span>}
-        {!hasAllCore && hasAnyView && (
-          <span className="view-status-partial">
-            {Object.keys(views).length}/{CORE_DIRECTIONS.length}
-          </span>
-        )}
-        <span className="view-expand-icon">{expanded ? '▾' : '▸'}</span>
+      <h2>
+        方向別ビュー — {character.name}
+        {hasViews && <span className="view-status-ok">✓ 生成済み</span>}
       </h2>
+      <p className="hint">
+        4方向を1枚のキャラシートとして同時生成するため、方向間で同一性が保たれます。
+        アクション生成時は向きに合ったビューが参照画像として自動選択されます。
+      </p>
 
-      {expanded && (
-        <>
-          <p className="hint">
-            アクション生成の品質向上のため、各方向の参照画像を生成してください。
-            非対称なキャラは反転不可のため、方向ごとにネイティブ生成します。
-          </p>
-
-          <div className="view-grid">
-            {VIEW_LAYOUT.map(({ direction, label }) => (
-              <ViewCard
-                key={direction}
-                direction={direction}
-                label={label}
-                view={views[direction]}
-                busy={busy}
-                isGenerating={progress?.direction === direction}
-                onGenerate={() => onGenerateSingleView(direction)}
-              />
-            ))}
-          </div>
-
-          {!hasAllCore && (
-            <button
-              className="primary view-gen-all-btn"
-              disabled={busy}
-              onClick={() => onGenerateViews(missingDirs)}
-            >
-              {busy
-                ? `生成中... (${progress ? `${progress.current}/${progress.total}` : '...'})`
-                : `🎯 未生成をまとめて生成 (${missingDirs.length}方向)`}
-            </button>
-          )}
-
-          {busy && progress && (
-            <div className="progress">
-              <div
-                className="progress-bar"
-                data-width={Math.round((progress.current / progress.total) * 100)}
-              />
+      <div className="view-grid view-grid-8">
+        {SHEET_DIRECTIONS.map((dir) => {
+          const view = views[dir]
+          return (
+            <div key={dir} className={`view-card ${generating ? 'view-card-generating' : ''}`}>
+              <div className="view-card-header">
+                <span className="view-card-label">{LABELS[dir]}</span>
+                <span className="view-card-dir">{dir}</span>
+              </div>
+              {view ? (
+                <img src={view.pixel} alt={LABELS[dir]} className="sprite view-sprite" />
+              ) : (
+                <div className="view-empty">
+                  <div className="view-empty-icon">?</div>
+                </div>
+              )}
             </div>
-          )}
-        </>
+          )
+        })}
+      </div>
+
+      <button
+        className="primary view-gen-all-btn"
+        disabled={busy}
+        onClick={() => onGenerate(hasViews)}
+      >
+        {generating ? '生成中...' : hasViews ? '🔄 再生成（別バリエーション）' : '🧭 4方向ビューを一括生成'}
+      </button>
+
+      {generating && (
+        <div className="progress">
+          <div className="progress-bar" style={{ width: `${Math.round(progress * 100)}%` }} />
+        </div>
       )}
     </div>
   )
